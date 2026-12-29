@@ -6,24 +6,56 @@
   const cats = Object.fromEntries(categories.map(c => [c.id,c]));
   const byId = new Map(papers.map(p=>[p.id,p]));
   const $ = id => document.getElementById(id);
-  const defaults = {scope:'all',decision:'include',verification:'all',category:'all',scoreBin:'all',query:'',sort:'verified',page:0};
+  const defaults = {scope:'all',decision:'include',acceptance:'all',verification:'all',category:'all',scoreBin:'all',query:'',sort:'verified',page:0};
   let state = {...defaults}, filtered = [], lastFocus = null;
   const scoreLabels = ['1–<1.5','1.5–<2','2–<2.5','2.5–<3','3–<3.5','3.5–4'];
   const scoreBinIndex = mean => mean >= 1 && mean <= 4 ? Math.min(5,Math.floor((mean-1)/.5)) : -1;
   const pageSize = 12;
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const verificationLabel = p => ({openreview:'OpenReview 摘要',primary:'主源摘要已核对',mirror:'存档 / 转载已读 · 原站待复核',partial:'摘要截断 · 待补全',conflict:'题名与摘要冲突 · 待核实',project:'作者说明 · 非摘要',title:'摘要尚未读到'}[p.verification]);
-  const decisionLabel = value => ({include:'纳入候选',borderline:'范围待确认',exclude:'核对后排除'}[value]);
+  const decisionLabel = value => ({include:'MAS 主清单',borderline:'范围待确认',exclude:'核对后排除'}[value]);
   const el = (tag, cls, text) => { const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e; };
   const link = (text,url,cls) => {const e=el('a',cls,text);e.href=url;e.target='_blank';e.rel='noopener noreferrer';return e;};
-  function selectRows(ignoreCategory=false,ignoreScore=false) {
+  const outcomeLabels={all:'全部',accepted:'已录用',not_accepted:'未录用'};
+  const isAccepted=p=>p.acceptance==='accepted';
+  const outcomeBadge=p=>{
+    const badge=el('span','badge decision-tag '+p.acceptance,outcomeLabels[p.acceptance]);
+    badge.title=isAccepted(p)?'OpenReview ID 与录用名单匹配':'未在本次录用名单中找到该 OpenReview ID';
+    return badge;
+  };
+  const rate=(accepted,total)=>total?(100*accepted/total).toFixed(2)+'%':'—';
+  const outcomeButtons = [];
+  function setupOutcomes(id) {
+    for(const [key,label] of Object.entries(outcomeLabels)) {
+      const button=el('button','outcome-button '+key);
+      button.type='button';button.dataset.outcome=key;
+      const number=el('span','outcome-n');
+      button.append(el('span','',label),number);
+      button.addEventListener('click',()=>update({acceptance:key}));
+      $(id).append(button);outcomeButtons.push({button,key,number});
+    }
+  }
+  function renderOutcomes() {
+    // Keep a stable denominator when a reader switches between outcomes.
+    const rows=selectRows(false,false,true);
+    const accepted=rows.filter(isAccepted).length;
+    const counts={all:rows.length,accepted,not_accepted:rows.length-accepted};
+    for(const {button,key,number} of outcomeButtons) {
+      button.setAttribute('aria-pressed',String(key===state.acceptance));
+      button.setAttribute('aria-label',outcomeLabels[key]+' '+counts[key]+' 篇');
+      number.textContent=counts[key].toLocaleString('en-US');
+    }
+    $('selection-rate').textContent=rows.length?'当前范围录用率 '+rate(accepted,rows.length):'当前范围暂无论文';
+  }
+  function selectRows(ignoreCategory=false,ignoreScore=false,ignoreOutcome=false) {
     const terms=state.query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
     return papers.filter(p=>(state.scope==='all'||p.scope===state.scope) &&
+      (ignoreOutcome||state.acceptance==='all'||state.acceptance===p.acceptance) &&
       (state.decision==='all'||p.decision===state.decision) &&
       (ignoreCategory||state.category==='all'||p.category===state.category) &&
       (ignoreScore||state.scoreBin==='all'||scoreBinIndex(p.mean)===Number(state.scoreBin)) &&
       (state.verification==='all'||state.verification==='read'&&p.abstractRead||state.verification==='unread'&&!p.abstractRead||state.verification==='verified'&&p.verified||state.verification==='unverified'&&!p.verified||p.verification===state.verification) &&
-      terms.every(t=>(p.title+' '+p.summary).toLocaleLowerCase().includes(t)));
+      terms.every(t=>p.id.toLowerCase()===t||p.number===t.replace(/^#/,'')||p.openreviewUrl.toLowerCase()===t||(p.title+' '+p.summary).toLocaleLowerCase().includes(t)));
   }
   function sortRows(rows) {
     return [...rows].sort((a,b)=>{
@@ -55,6 +87,7 @@
       const card=el('article','paper-card');card.style.setProperty('--category-color',cats[p.category].color);
       const category=el('div','paper-category',cats[p.category].name);
       if(p.decision!=='include')category.append(el('span','badge badge-warning',decisionLabel(p.decision)));
+      category.append(outcomeBadge(p));
       const heading=el('h3');const btn=el('button','paper-title',p.title.replace(/\$\\pi\$/g,'π'));btn.type='button';btn.addEventListener('click',()=>openPaper(p.id));heading.append(btn);
       const summary=el('p','paper-summary'+(!p.summary?' empty':''),p.summary||'尚未读取同稿完整摘要；当前分类依据题名，点击查看筛选依据。');
       const footer=el('div','paper-footer'), info=el('div','meta');
@@ -125,7 +158,7 @@
       body.append(tr);
     }
     table.append(caption,head,body);
-    $('matrix-count').textContent=rows.length+' 篇 · 13 个方向';
+    $('matrix-count').textContent=outcomeLabels[state.acceptance]+' '+rows.length+' 篇 · 13 个方向';
     $('matrix-max').textContent=maxCell+' 篇';
     const selection=[];
     if(state.category!=='all')selection.push(cats[state.category].name);
@@ -137,9 +170,10 @@
   function openPaper(id) {
     const p=byId.get(id);if(!p)return;lastFocus=document.activeElement;
     const box=$('dialog-content');box.replaceChildren();
-    box.append(el('div','paper-category',cats[p.category].name));
+    const category=el('div','paper-category',cats[p.category].name);category.append(outcomeBadge(p));box.append(category);
     const title=el('h2','detail-title',p.title.replace(/\$\\pi\$/g,'π'));title.id='detail-title';box.append(title);
-    const metadata=el('div','detail-meta');metadata.append(el('span','badge'+(p.verified?' badge-verified':''),verificationLabel(p)),el('span','badge',decisionLabel(p.decision)),el('span','score','均分 '+p.mean.toFixed(2)+' / 4'),el('span','',p.reviewCount+' 位审稿人'),el('span','','投稿 #'+p.number));box.append(metadata);
+    const metadata=el('div','detail-meta');metadata.append(el('span','badge'+(p.verified?' badge-verified':''),verificationLabel(p)),el('span','badge',decisionLabel(p.decision)),el('span','score','12 月 2 日均分 '+p.mean.toFixed(2)+' / 4'),el('span','',p.reviewCount+' 位审稿人'),el('span','','投稿 #'+p.number));box.append(metadata);
+    box.append(el('p','match-summary',isAccepted(p)?'录用名单核对通过 · OpenReview ID '+p.id:'未录用 · 本次录用名单未收录 OpenReview ID '+p.id+'，未区分拒稿和撤稿。'));
     const heading=el('h3','',p.abstractRead?'摘要要点':'当前核验依据');box.append(heading,el('p','abstract-text',p.summary||p.reason));
     if(p.abstract){box.append(el('h3','','英文概述（非原文转载）'),el('p','abstract-text english',p.abstract));}
     const evidence=el('div','evidence-note');evidence.append(el('strong','',p.verified?'核验依据':p.verification==='mirror'?'摘要来源 · 原站待复核':'仍需核对'));
@@ -163,7 +197,7 @@
   function render() {
     filtered=sortRows(selectRows());
     $('result-count').textContent=filtered.length+' 篇';
-    renderCategories();renderFilters();renderCards();renderHistogram();renderMatrix();
+    renderOutcomes();renderCategories();renderFilters();renderCards();renderHistogram();renderMatrix();
   }
   function reset(){state={...defaults};sync();render();}
   $('reset').addEventListener('click',reset);$('empty-reset').addEventListener('click',reset);
@@ -175,22 +209,29 @@
   $('next').addEventListener('click',()=>{state.page++;renderCards();$('paper-heading').scrollIntoView({behavior:reducedMotion?'instant':'smooth',block:'start'});});
   $('export').addEventListener('click',()=>{
     const cell=value=>'"'+String(value??'').replace(/^(\s*[=+@\-])/,'\'$1').replace(/"/g,'""')+'"';
-    const rows=[['标题','研究方向','平均评分','评审数','结论','核验状态','中文要点','OpenReview','核验来源'],...filtered.map(p=>[p.title,cats[p.category].name,p.mean,p.reviewCount,decisionLabel(p.decision),verificationLabel(p),p.summary,p.openreviewUrl,p.sourceUrl])];
+    const rows=[['标题','研究方向','录用结果','平均评分（2026-12-02）','评审数','MAS 相关性','核验状态','中文要点','OpenReview','核验来源'],...filtered.map(p=>[p.title,cats[p.category].name,outcomeLabels[p.acceptance],p.mean,p.reviewCount,decisionLabel(p.decision),verificationLabel(p),p.summary,p.openreviewUrl,p.sourceUrl])];
     const blob=new Blob(['\ufeff'+rows.map(r=>r.map(cell).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob),a=el('a');a.href=url;a.download='ICLR2027-MultiAgent-'+filtered.length+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
   });
   $('download-data').addEventListener('click',event=>{
     event.preventDefault();const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json;charset=utf-8'}),url=URL.createObjectURL(blob),a=el('a');a.href=url;a.download='ICLR2027-MultiAgent-Catalog.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
   });
-  $('stat-included').textContent=meta.included.toLocaleString();$('stat-candidates').textContent=meta.borderline+' 篇范围待确认 · '+meta.excluded+' 篇已排除';
+  setupOutcomes('side-outcomes');setupOutcomes('list-outcomes');
+  const primary=papers.filter(p=>p.decision==='include');
+  const nAccepted=primary.filter(isAccepted).length;
+  $('stat-included').textContent=primary.length.toLocaleString('en-US');
+  $('stat-yes').textContent=nAccepted;
+  $('stat-no').textContent=primary.length-nAccepted;
+  $('stat-rate').textContent=rate(nAccepted,primary.length);
+  $('ratio-fill').style.width=rate(nAccepted,primary.length);
+  $('stat-candidates').textContent='目前纳入主清单 '+primary.length.toLocaleString('en-US')+' 篇，另有 '+meta.borderline+' 篇范围待确认，'+meta.excluded+' 篇经核对后排除。';
+  $('match-note').textContent='2026 年 12 月 29 日，按 OpenReview 投稿 ID 对照 '+meta.acceptance.rosterSize.toLocaleString('en-US')+' 篇录用论文，并核对编号和标题。'+meta.acceptance.definition+' 首页录用率只统计 MAS 主清单。清单旁的录用率按当前相关性、方向、分数、摘要来源和搜索条件计算，切换录用结果时分母不变。';
   $('stat-llm').textContent=papers.filter(p=>p.decision==='include'&&p.scope==='llm').length.toLocaleString();
   $('stat-verified').textContent=meta.verified;$('stat-sources').textContent=meta.openreview+' 原投稿 · '+meta.primary+' 其他主源';$('stat-changes').textContent=meta.changes;
   $('stat-read').textContent=meta.abstractRead;$('stat-read-detail').textContent=meta.mirror+' 篇来自存档 / 转载 · '+meta.conflicts+' 篇内容冲突 · '+meta.partial+' 篇截断';
-  if(meta.newlyRead>0){$('stat-newly-read').hidden=false;$('stat-newly-read').textContent='本轮新增 '+meta.newlyRead+' 篇';}
-  if(meta.newlyVerified>0){$('stat-newly-verified').hidden=false;$('stat-newly-verified').textContent='本轮新增 '+meta.newlyVerified+' 篇';}
-  $('audit-label').textContent=`完整摘要已读 ${meta.abstractRead} / ${meta.allCandidates}（${(meta.abstractRead/meta.allCandidates*100).toFixed(1)}%） · 主源核对 ${meta.verified} · 存档 / 转载 ${meta.mirror} · 待完成 ${meta.unread}`;
+  $('audit-label').textContent='完整摘要覆盖率 '+rate(meta.abstractRead,meta.allCandidates);
   $('audit-bar').style.width=(meta.verified/meta.allCandidates*100)+'%';
   $('audit-mirror-bar').style.width=(meta.mirror/meta.allCandidates*100)+'%';
-  for(const c of meta.categoryChanges){const li=el('li');li.append(link(c.title,'https://openreview.net/forum?id='+c.id),el('p','',`${cats[c.before].label} → ${cats[c.after].label} · ${decisionLabel(c.afterDecision)}${c.verification==='mirror'?' · 据存档 / 转载摘要暂定':''}`));$('changes-list').append(li);}
+  for(const c of meta.categoryChanges){const li=el('li');li.append(outcomeBadge(byId.get(c.id)),link(c.title,'https://openreview.net/forum?id='+c.id),el('p','',`${cats[c.before].label} → ${cats[c.after].label} · ${decisionLabel(c.afterDecision)}${c.verification==='mirror'?' · 据存档 / 转载摘要暂定':''}`));$('changes-list').append(li);}
   if(!meta.categoryChanges.length)$('changes-list').append(el('li','','暂无分类修正。'));
   const queryId=new URLSearchParams(location.search).get('paper');
   if(window.matchMedia('(max-width: 800px)').matches)document.querySelector('.category-disclosure').open=false;
